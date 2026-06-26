@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Aquarium · Media Art</title>
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #03111c; }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; }
+
+  #ui {
+    position: fixed; top: 16px; left: 16px; z-index: 10;
+    font-family: -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
+    color: #cfeaff; user-select: none;
+  }
+  #ui .title { font-size: 15px; font-weight: 600; letter-spacing: .04em; opacity: .9; }
+  #ui .hint  { font-size: 12px; line-height: 1.7; margin-top: 8px; opacity: .65; }
+  #ui .hint b { color: #7fd4ff; font-weight: 600; }
+
+  .btn {
+    margin-top: 12px; display: inline-flex; align-items: center; gap: 8px;
+    padding: 8px 14px; border-radius: 999px; cursor: pointer;
+    background: rgba(20, 60, 90, .55); border: 1px solid rgba(120, 200, 255, .35);
+    color: #d6efff; font-size: 12px; backdrop-filter: blur(6px);
+    transition: background .2s, border-color .2s;
+  }
+  .btn:hover { background: rgba(30, 90, 130, .7); border-color: rgba(150, 220, 255, .6); }
+  .btn .dot { width: 8px; height: 8px; border-radius: 50%; background: #ff5d6c; box-shadow: 0 0 8px #ff5d6c; }
+  .btn.on .dot { background: #4dff9a; box-shadow: 0 0 8px #4dff9a; }
+
+  #cam {
+    position: fixed; bottom: 16px; right: 16px; z-index: 10;
+    width: 200px; height: 150px; border-radius: 12px; overflow: hidden;
+    border: 1px solid rgba(120, 200, 255, .3); background: #000;
+    display: none; box-shadow: 0 8px 30px rgba(0,0,0,.5);
+  }
+  #cam.show { display: block; }
+  #cam video, #cam canvas { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); }
+  #cam .lbl { position: absolute; top: 6px; left: 8px; font-size: 10px; color: #9fe0ff; z-index: 2; font-family: sans-serif; }
+
+  #loading {
+    position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+    background: #03111c; color: #7fd4ff; font-family: sans-serif; font-size: 14px; letter-spacing: .1em;
+    transition: opacity .8s;
+  }
+  #loading.hide { opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="ui">
+  <div class="title">🐟 AQUARIUM</div>
+  <div class="hint">
+    <b>드래그(상하)</b> · 확대 / 축소<br/>
+    <b>드래그(좌우)</b> · 둘러보기<br/>
+    <b>클릭</b> · 누른 지점으로 이동<br/>
+    <b>휠</b> · 줌
+  </div>
+  <div class="btn" id="handBtn"><span class="dot"></span>웹캠 손 추적</div>
+</div>
+
+<div id="cam">
+  <span class="lbl">hand tracking</span>
+  <video id="video" playsinline></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<div id="loading">물을 채우는 중…</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
+
+// ---------- 기본 셋업 ----------
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05283f);
+// 물속 안개 (깊이감)
+scene.fog = new THREE.FogExp2(0x0a3a5c, 0.018);
+
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 500);
+
+// ---------- 조명 ----------
+const ambient = new THREE.AmbientLight(0x4d88b5, 0.9);
+scene.add(ambient);
+
+const sun = new THREE.DirectionalLight(0xbfe9ff, 1.4);
+sun.position.set(10, 40, 12);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 1; sun.shadow.camera.far = 120;
+sun.shadow.camera.left = -50; sun.shadow.camera.right = 50;
+sun.shadow.camera.top = 50; sun.shadow.camera.bottom = -50;
+scene.add(sun);
+
+// 물 표면에서 비치는 푸른 빛
+const fill = new THREE.PointLight(0x2fa9ff, 0.8, 120);
+fill.position.set(-20, 25, -10);
+scene.add(fill);
+
+// ---------- 물 표면 (천장) ----------
+const surfaceGeo = new THREE.PlaneGeometry(160, 160, 60, 60);
+const surfaceMat = new THREE.MeshStandardMaterial({
+  color: 0x67c8ff, transparent: true, opacity: 0.18,
+  side: THREE.DoubleSide, roughness: 0.2, metalness: 0.1,
+});
+const surface = new THREE.Mesh(surfaceGeo, surfaceMat);
+surface.rotation.x = -Math.PI / 2;
+surface.position.y = 32;
+scene.add(surface);
+const surfaceBase = surfaceGeo.attributes.position.array.slice();
+
+// ---------- 바닥 (모래) ----------
+const noise = new ImprovedNoise();
+const floorGeo = new THREE.PlaneGeometry(200, 200, 120, 120);
+{
+  const p = floorGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i);
+    const h = noise.noise(x * 0.04, y * 0.04, 0) * 2.2
+            + noise.noise(x * 0.15, y * 0.15, 5) * 0.6;
+    p.setZ(i, h);
+  }
+  floorGeo.computeVertexNormals();
+}
+const floorMat = new THREE.MeshStandardMaterial({ color: 0xc9b07e, roughness: 1.0, metalness: 0.0 });
+const floor = new THREE.Mesh(floorGeo, floorMat);
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = -8;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// 바닥 높이 조회 헬퍼
+function floorHeight(x, z) {
+  const h = noise.noise(x * 0.04, z * 0.04, 0) * 2.2 + noise.noise(x * 0.15, z * 0.15, 5) * 0.6;
+  return -8 + h;
+}
+
+// ---------- 다양한 돌맹이 생성 ----------
+const rockGroup = new THREE.Group();
+scene.add(rockGroup);
+const clickTargets = [floor]; // 클릭 이동 시 레이캐스트 대상
+
+const rockPalette = [0x6b6b6b, 0x7a6f63, 0x595d63, 0x8a7d6b, 0x4f5559, 0x9a8f7d, 0x6e5d4e];
+
+function makeRock(opts) {
+  const { x, z, scale, kind, color } = opts;
+  let geo;
+  // kind 별로 베이스 지오메트리를 다르게 → 모양 다양화
+  if (kind === 0) geo = new THREE.IcosahedronGeometry(1, 2);
+  else if (kind === 1) geo = new THREE.DodecahedronGeometry(1, 1);
+  else if (kind === 2) geo = new THREE.OctahedronGeometry(1, 2);
+  else geo = new THREE.IcosahedronGeometry(1, 1);
+
+  // 노이즈로 표면을 우둘투둘하게, 축마다 다른 스케일로 찌그러뜨림
+  const sx = 0.7 + Math.random() * 0.9;
+  const sy = 0.45 + Math.random() * 0.7;
+  const sz = 0.7 + Math.random() * 0.9;
+  const rough = 0.25 + Math.random() * 0.45;   // 표면 거칠기 정도
+  const freq = 0.8 + Math.random() * 1.6;
+  const seed = Math.random() * 100;
+
+  const p = geo.attributes.position;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i).normalize();
+    const n = noise.noise(v.x * freq + seed, v.y * freq + seed, v.z * freq + seed);
+    const r = 1 + n * rough;
+    p.setXYZ(i, v.x * r * sx, v.y * r * sy, v.z * r * sz);
+  }
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({
+    color, roughness: 0.92, metalness: 0.04,
+    flatShading: Math.random() > 0.5,   // 일부는 각진 느낌
+  });
+  const rock = new THREE.Mesh(geo, mat);
+  rock.scale.setScalar(scale);
+  rock.position.set(x, floorHeight(x, z) + scale * sy * 0.55 - scale * 0.15, z);
+  rock.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+  rock.castShadow = true;
+  rock.receiveShadow = true;
+  rockGroup.add(rock);
+  clickTargets.push(rock);
+  return rock;
+}
+
+// 여기저기 흩뿌리기 (크기/종류/색 다양)
+for (let i = 0; i < 60; i++) {
+  const ang = Math.random() * Math.PI * 2;
+  const rad = 4 + Math.random() * 70;
+  makeRock({
+    x: Math.cos(ang) * rad,
+    z: Math.sin(ang) * rad,
+    scale: 0.6 + Math.pow(Math.random(), 1.6) * 5.5,
+    kind: Math.floor(Math.random() * 4),
+    color: rockPalette[Math.floor(Math.random() * rockPalette.length)],
+  });
+}
+
+// ---------- 해초 ----------
+const weedGroup = new THREE.Group();
+scene.add(weedGroup);
+const weeds = [];
+function makeWeed(x, z) {
+  const h = 6 + Math.random() * 10;
+  const geo = new THREE.CylinderGeometry(0.08, 0.25, h, 5, 8, true);
+  geo.translate(0, h / 2, 0);
+  const mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color().setHSL(0.33 + Math.random() * 0.08, 0.6, 0.3),
+    roughness: 0.8, side: THREE.DoubleSide,
+  });
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, floorHeight(x, z), z);
+  m.userData = { base: geo.attributes.position.array.slice(), h, phase: Math.random() * 10, height: h };
+  weedGroup.add(m);
+  weeds.push(m);
+}
+for (let i = 0; i < 40; i++) {
+  const ang = Math.random() * Math.PI * 2, rad = 6 + Math.random() * 60;
+  makeWeed(Math.cos(ang) * rad, Math.sin(ang) * rad);
+}
+
+// ---------- 물고기 떼 ----------
+const fishGroup = new THREE.Group();
+scene.add(fishGroup);
+const fishes = [];
+function makeFish() {
+  const g = new THREE.Group();
+  const bodyGeo = new THREE.ConeGeometry(0.6, 2.2, 8);
+  bodyGeo.rotateZ(-Math.PI / 2);
+  const hue = Math.random();
+  const mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color().setHSL(hue, 0.7, 0.55),
+    roughness: 0.4, metalness: 0.3,
+  });
+  const body = new THREE.Mesh(bodyGeo, mat);
+  body.castShadow = true;
+  g.add(body);
+  const tailGeo = new THREE.ConeGeometry(0.5, 0.9, 4);
+  tailGeo.rotateZ(Math.PI / 2);
+  const tail = new THREE.Mesh(tailGeo, mat);
+  tail.position.x = -1.4;
+  g.add(tail);
+
+  const r = 12 + Math.random() * 45;
+  g.userData = {
+    radius: r,
+    y: 2 + Math.random() * 18,
+    speed: (0.15 + Math.random() * 0.25) * (Math.random() > 0.5 ? 1 : -1),
+    angle: Math.random() * Math.PI * 2,
+    wob: Math.random() * 10,
+    scale: 0.7 + Math.random() * 1.3,
+  };
+  g.scale.setScalar(g.userData.scale);
+  fishGroup.add(g);
+  fishes.push(g);
+}
+for (let i = 0; i < 22; i++) makeFish();
+
+// ---------- 거품 ----------
+const bubbleCount = 400;
+const bubbleGeo = new THREE.BufferGeometry();
+const bPos = new Float32Array(bubbleCount * 3);
+const bSpeed = new Float32Array(bubbleCount);
+for (let i = 0; i < bubbleCount; i++) {
+  bPos[i*3]   = (Math.random() - 0.5) * 150;
+  bPos[i*3+1] = Math.random() * 40 - 8;
+  bPos[i*3+2] = (Math.random() - 0.5) * 150;
+  bSpeed[i] = 2 + Math.random() * 6;
+}
+bubbleGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+const bubbleMat = new THREE.PointsMaterial({
+  color: 0xbfefff, size: 0.5, transparent: true, opacity: 0.5,
+  depthWrite: false, blending: THREE.AdditiveBlending,
+});
+const bubbles = new THREE.Points(bubbleGeo, bubbleMat);
+scene.add(bubbles);
+
+// 떠다니는 미세 입자 (먼지/플랑크톤)
+const dustCount = 600;
+const dustGeo = new THREE.BufferGeometry();
+const dPos = new Float32Array(dustCount * 3);
+for (let i = 0; i < dustCount; i++) {
+  dPos[i*3]   = (Math.random() - 0.5) * 160;
+  dPos[i*3+1] = Math.random() * 38 - 8;
+  dPos[i*3+2] = (Math.random() - 0.5) * 160;
+}
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+  color: 0x9fd8ff, size: 0.18, transparent: true, opacity: 0.35, depthWrite: false,
+}));
+scene.add(dust);
+
+// ---------- 카메라 컨트롤 (드래그 줌 / 좌우 회전 / 클릭 이동) ----------
+const ctrl = {
+  target: new THREE.Vector3(0, 6, 0),     // 현재 바라보는 지점
+  targetGoal: new THREE.Vector3(0, 6, 0), // 이동 목표
+  dist: 55, distGoal: 55,
+  yaw: 0.6, yawGoal: 0.6,
+  pitch: 0.25, pitchGoal: 0.25,
+};
+
+function updateCamera() {
+  // 부드럽게 보간
+  ctrl.dist  += (ctrl.distGoal  - ctrl.dist)  * 0.08;
+  ctrl.yaw   += (ctrl.yawGoal   - ctrl.yaw)   * 0.08;
+  ctrl.pitch += (ctrl.pitchGoal - ctrl.pitch) * 0.08;
+  ctrl.target.lerp(ctrl.targetGoal, 0.06);
+
+  const cp = Math.cos(ctrl.pitch), sp = Math.sin(ctrl.pitch);
+  const x = ctrl.target.x + ctrl.dist * cp * Math.sin(ctrl.yaw);
+  const z = ctrl.target.z + ctrl.dist * cp * Math.cos(ctrl.yaw);
+  const y = ctrl.target.y + ctrl.dist * sp;
+  camera.position.set(x, y, z);
+  camera.lookAt(ctrl.target);
+}
+
+// 입력 처리: 드래그 vs 클릭 구분
+const pointer = { down: false, x: 0, y: 0, moved: 0, lastX: 0, lastY: 0 };
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  pointer.down = true; pointer.moved = 0;
+  pointer.x = pointer.lastX = e.clientX;
+  pointer.y = pointer.lastY = e.clientY;
+});
+
+addEventListener('pointermove', (e) => {
+  if (!pointer.down) return;
+  const dx = e.clientX - pointer.lastX;
+  const dy = e.clientY - pointer.lastY;
+  pointer.lastX = e.clientX; pointer.lastY = e.clientY;
+  pointer.moved += Math.abs(dx) + Math.abs(dy);
+
+  // 좌우 드래그 → 회전(둘러보기)
+  ctrl.yawGoal -= dx * 0.005;
+  // 상하 드래그 → 확대/축소
+  ctrl.distGoal = THREE.MathUtils.clamp(ctrl.distGoal + dy * 0.12, 6, 120);
+});
+
+addEventListener('pointerup', (e) => {
+  if (!pointer.down) return;
+  pointer.down = false;
+  // 거의 안 움직였으면 = 클릭 → 그 지점으로 이동
+  if (pointer.moved < 6) {
+    ndc.x = (e.clientX / innerWidth) * 2 - 1;
+    ndc.y = -(e.clientY / innerHeight) * 2 + 1;
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(clickTargets, false);
+    if (hits.length) {
+      const pt = hits[0].point;
+      ctrl.targetGoal.set(pt.x, pt.y + 4, pt.z);
+      ctrl.distGoal = THREE.MathUtils.clamp(ctrl.dist * 0.6, 10, 60);
+      spawnPing(pt);
+    }
+  }
+});
+
+// 휠 줌
+renderer.domElement.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  ctrl.distGoal = THREE.MathUtils.clamp(ctrl.distGoal + e.deltaY * 0.03, 6, 120);
+}, { passive: false });
+
+// 클릭 지점 표시용 링
+const pings = [];
+function spawnPing(pt) {
+  const geo = new THREE.RingGeometry(0.5, 0.7, 32);
+  const mat = new THREE.MeshBasicMaterial({ color: 0x7fd4ff, transparent: true, side: THREE.DoubleSide });
+  const ring = new THREE.Mesh(geo, mat);
+  ring.position.copy(pt);
+  ring.lookAt(camera.position);
+  ring.userData = { t: 0 };
+  scene.add(ring);
+  pings.push(ring);
+}
+
+// ---------- MediaPipe Hands (선택) ----------
+const handBtn = document.getElementById('handBtn');
+const camBox = document.getElementById('cam');
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+let handsActive = false, hands = null, mpCamera = null, mpLoaded = false;
+let lastPinch = null;
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.crossOrigin = 'anonymous';
+    s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  });
+}
+
+async function initHands() {
+  if (mpLoaded) return true;
+  try {
+    await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js');
+    await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js');
+    hands = new window.Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+    hands.onResults(onHandResults);
+    mpLoaded = true;
+    return true;
+  } catch (err) {
+    console.error('MediaPipe 로드 실패', err);
+    return false;
+  }
+}
+
+function onHandResults(results) {
+  overlay.width = camBox.clientWidth; overlay.height = camBox.clientHeight;
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+  if (!results.multiHandLandmarks || !results.multiHandLandmarks.length) { lastPinch = null; return; }
+  const lm = results.multiHandLandmarks[0];
+
+  // 랜드마크 그리기
+  octx.fillStyle = '#7fd4ff';
+  for (const p of lm) {
+    octx.beginPath();
+    octx.arc(p.x * overlay.width, p.y * overlay.height, 2.5, 0, Math.PI * 2);
+    octx.fill();
+  }
+
+  // 엄지(4)–검지(8) 거리 = 핀치 → 줌
+  const thumb = lm[4], index = lm[8];
+  const pinch = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+  if (lastPinch !== null) {
+    ctrl.distGoal = THREE.MathUtils.clamp(ctrl.distGoal - (pinch - lastPinch) * 220, 6, 120);
+  }
+  lastPinch = pinch;
+
+  // 검지 끝 위치로 좌우 회전 (화면은 거울모드)
+  ctrl.yawGoal += ((0.5 - index.x) - 0) * 0.02 * 0 + ( (index.x - 0.5) ) * 0.01;
+}
+
+handBtn.addEventListener('click', async () => {
+  if (handsActive) {
+    handsActive = false;
+    handBtn.classList.remove('on');
+    camBox.classList.remove('show');
+    if (mpCamera) mpCamera.stop();
+    if (video.srcObject) { video.srcObject.getTracks().forEach(t => t.stop()); video.srcObject = null; }
+    return;
+  }
+  handBtn.textContent = '로딩 중…';
+  const ok = await initHands();
+  if (!ok) { handBtn.innerHTML = '<span class="dot"></span>손 추적 (로드 실패)'; return; }
+  try {
+    mpCamera = new window.Camera(video, {
+      onFrame: async () => { await hands.send({ image: video }); },
+      width: 320, height: 240,
+    });
+    await mpCamera.start();
+    handsActive = true;
+    camBox.classList.add('show');
+    handBtn.classList.add('on');
+    handBtn.innerHTML = '<span class="dot"></span>손 추적 끄기';
+  } catch (err) {
+    console.error(err);
+    handBtn.innerHTML = '<span class="dot"></span>웹캠 권한 필요';
+  }
+});
+
+// ---------- 애니메이션 ----------
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime();
+  const dt = Math.min(clock.getDelta?.() ?? 0.016, 0.05);
+
+  // 물 표면 출렁임
+  {
+    const p = surfaceGeo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = surfaceBase[i*3], y = surfaceBase[i*3+1];
+      p.setZ(i, Math.sin(x * 0.15 + t) * 0.6 + Math.cos(y * 0.12 + t * 0.8) * 0.6);
+    }
+    p.needsUpdate = true;
+    surfaceMat.opacity = 0.14 + Math.sin(t) * 0.03;
+  }
+
+  // 빛 살랑임 (코스틱 느낌)
+  fill.intensity = 0.7 + Math.sin(t * 1.3) * 0.2;
+  fill.position.x = Math.sin(t * 0.3) * 25;
+
+  // 해초 흔들림
+  for (const w of weeds) {
+    const p = w.geometry.attributes.position;
+    const base = w.userData.base;
+    for (let i = 0; i < p.count; i++) {
+      const y = base[i*3+1];
+      const f = y / w.userData.height;
+      p.setX(i, base[i*3] + Math.sin(t * 1.5 + w.userData.phase + y * 0.3) * f * 1.5);
+      p.setZ(i, base[i*3+2] + Math.cos(t * 1.2 + w.userData.phase + y * 0.3) * f * 1.0);
+    }
+    p.needsUpdate = true;
+  }
+
+  // 물고기 유영
+  for (const f of fishes) {
+    const u = f.userData;
+    u.angle += u.speed * 0.01;
+    const x = Math.cos(u.angle) * u.radius;
+    const z = Math.sin(u.angle) * u.radius;
+    const y = u.y + Math.sin(t * 0.8 + u.wob) * 1.5;
+    const prev = f.position.clone();
+    f.position.set(x, y, z);
+    const dir = f.position.clone().sub(prev);
+    if (dir.lengthSq() > 1e-6) {
+      const look = f.position.clone().add(dir);
+      f.lookAt(look);
+      f.rotateY(Math.PI); // 콘의 머리 방향 보정
+    }
+  }
+
+  // 거품 상승
+  {
+    const p = bubbleGeo.attributes.position;
+    for (let i = 0; i < bubbleCount; i++) {
+      let y = p.getY(i) + bSpeed[i] * dt;
+      let x = p.getX(i) + Math.sin(t + i) * 0.01;
+      if (y > 32) { y = -8; }
+      p.setY(i, y); p.setX(i, x);
+    }
+    p.needsUpdate = true;
+  }
+  // 먼지 천천히 떠다님
+  {
+    const p = dustGeo.attributes.position;
+    for (let i = 0; i < dustCount; i++) {
+      p.setY(i, p.getY(i) + Math.sin(t * 0.3 + i) * 0.003);
+    }
+    p.needsUpdate = true;
+  }
+
+  // 클릭 링 애니메이션
+  for (let i = pings.length - 1; i >= 0; i--) {
+    const r = pings[i];
+    r.userData.t += dt;
+    const s = 1 + r.userData.t * 8;
+    r.scale.setScalar(s);
+    r.material.opacity = Math.max(0, 1 - r.userData.t * 1.2);
+    r.lookAt(camera.position);
+    if (r.userData.t > 1) { scene.remove(r); pings.splice(i, 1); }
+  }
+
+  updateCamera();
+  renderer.render(scene, camera);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// 로딩 화면 제거
+setTimeout(() => document.getElementById('loading').classList.add('hide'), 600);
+animate();
+</script>
+</body>
+</html>
