@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>바닷속으로 가라앉는 돌맹이 · Sinking Stones</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0a6b5e; font-family: -apple-system, "Pretendard", "Apple SD Gothic Neo", sans-serif; }
+  #app { position: fixed; inset: 0; cursor: pointer; }
+  canvas { display: block; }
+
+  #camWrap {
+    position: fixed; right: 16px; bottom: 16px; width: 180px; height: 135px;
+    border-radius: 12px; overflow: hidden; border: 1px solid rgba(255,255,255,.18);
+    box-shadow: 0 8px 30px rgba(0,0,0,.4); background: #000; z-index: 20;
+    transition: opacity .4s ease;
+  }
+  #camWrap.hidden { opacity: 0; pointer-events: none; }
+  #cam, #camCanvas { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); }
+  #cam { object-fit: cover; }
+
+  #hud {
+    position: fixed; left: 20px; top: 18px; z-index: 20; color: #d4fff5;
+    text-shadow: 0 1px 10px rgba(0,0,0,.5); pointer-events: none; user-select: none;
+  }
+  #hud h1 { font-size: 16px; font-weight: 700; letter-spacing: .5px; }
+  #hud p  { font-size: 12px; opacity: .8; margin-top: 4px; line-height: 1.5; }
+  #count { font-variant-numeric: tabular-nums; }
+
+  #status {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20;
+    color: #d6fff7; font-size: 13px; background: rgba(6,60,55,.5);
+    padding: 8px 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,.12);
+    backdrop-filter: blur(6px); transition: opacity .5s; text-align: center; pointer-events: none;
+  }
+
+  #intro {
+    position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 22px; text-align: center;
+    background: radial-gradient(circle at 50% 30%, #15a892, #064b44 72%);
+    color: #e6fff9; transition: opacity .8s ease;
+  }
+  #intro h2 { font-size: 27px; font-weight: 800; letter-spacing: 1px; }
+  #intro .sub { font-size: 14px; opacity: .85; max-width: 460px; line-height: 1.7; }
+  #intro button {
+    margin-top: 6px; padding: 13px 32px; border: none; border-radius: 999px; cursor: pointer;
+    font-size: 15px; font-weight: 700; color: #033b34;
+    background: linear-gradient(180deg, #9bffe9, #45d9b9); box-shadow: 0 10px 30px rgba(69,217,185,.4);
+    transition: transform .15s;
+  }
+  #intro button:hover { transform: translateY(-2px); }
+  #intro .hint { font-size: 12px; opacity: .55; }
+  #intro.gone { opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="hud">
+    <h1>🌊 바닷속으로 가라앉는 돌맹이</h1>
+    <p>수면을 <b>클릭</b>하면 돌이 떨어져 바닥에 쌓여요.<br>가끔 🦐 보물상자·낚시바늘도 내려옵니다 · 돌: <span id="count">0</span></p>
+  </div>
+
+  <div id="camWrap" class="hidden">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="camCanvas"></canvas>
+  </div>
+
+  <div id="status">초기화 중…</div>
+
+  <div id="intro">
+    <h2>Sinking Stones</h2>
+    <div class="sub">수면 위에서 맑은 에메랄드빛 바닷속을 내려다봅니다.<br>클릭한 자리로 돌맹이가 떨어져 물결에 아른거리며 바닥에 쌓여요.<br>무작위로 새우·보물상자·낚시바늘도 나타납니다.</div>
+    <button id="startBtn">시작하기</button>
+    <div class="hint">웹캠을 허용하면 손을 쥐어 돌을 떨어뜨릴 수도 있어요.</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<script>
+(() => {
+  'use strict';
+
+  // ───────────────────────────────────────── three.js 기본 세팅
+  const app = document.getElementById('app');
+  const scene = new THREE.Scene();
+
+  scene.background = new THREE.Color(0x17a48f);
+  scene.fog = new THREE.FogExp2(0x12a18c, 0.0052);
+
+  const camera = new THREE.PerspectiveCamera(56, innerWidth/innerHeight, 0.1, 600);
+  camera.position.set(0, 40, 44);   // 수면 위 공중에서 내려다봄
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  app.appendChild(renderer.domElement);
+
+  // ───────────────────────────────────────── 조명
+  scene.add(new THREE.AmbientLight(0x66e6cf, 0.9));
+
+  const sun = new THREE.DirectionalLight(0xeafff9, 1.6);
+  sun.position.set(-14, 90, 30);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.near = 1; sun.shadow.camera.far = 260;
+  sun.shadow.camera.left = -90; sun.shadow.camera.right = 90;
+  sun.shadow.camera.top = 90; sun.shadow.camera.bottom = -90;
+  sun.shadow.bias = -0.0005;
+  scene.add(sun);
+
+  const caustic = new THREE.PointLight(0xb4fff2, 0.6, 340);
+  caustic.position.set(0, 20, 10);
+  scene.add(caustic);
+
+  // ───────────────────────────────────────── 수면 (y=0)
+  const SURFACE_Y = 0;
+  const FLOOR_Y = -36;
+  const surfGeo = new THREE.PlaneGeometry(440, 440, 80, 80);
+  const surfBase = surfGeo.attributes.position.array.slice();
+  const surfMat = new THREE.MeshStandardMaterial({
+    color: 0x2fe6c6, transparent: true, opacity: 0.24,
+    roughness: 0.12, metalness: 0.35, side: THREE.DoubleSide,
+    emissive: 0x0c6b5d, emissiveIntensity: 0.4
+  });
+  const surface = new THREE.Mesh(surfGeo, surfMat);
+  surface.rotation.x = -Math.PI/2;
+  surface.position.y = SURFACE_Y;
+  scene.add(surface);
+
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: 0xa6fff0, transparent: true, opacity: 0.06,
+    side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
+  });
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(440, 440, 1, 1), glowMat);
+  glow.rotation.x = -Math.PI/2;
+  glow.position.y = SURFACE_Y + 0.4;
+  scene.add(glow);
+
+  // god rays
+  const rayGroup = new THREE.Group();
+  for (let i = 0; i < 9; i++) {
+    const g = new THREE.ConeGeometry(5 + Math.random()*6, 130, 14, 1, true);
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+      color: 0xc2fff2, transparent: true, opacity: 0.05,
+      side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
+    }));
+    m.rotation.x = Math.PI;
+    m.position.set(-70 + Math.random()*140, -45, -50 + Math.random()*70);
+    m.rotation.z = (Math.random()-0.5)*0.25;
+    m.userData.phase = Math.random()*Math.PI*2;
+    rayGroup.add(m);
+  }
+  scene.add(rayGroup);
+
+  // ───────────────────────────────────────── 모래 바닥 (울퉁불퉁)
+  const floorGeo = new THREE.PlaneGeometry(440, 440, 90, 90);
+  const fp = floorGeo.attributes.position;
+  for (let i = 0; i < fp.count; i++) {
+    const x = fp.getX(i), y = fp.getY(i);
+    const h = Math.sin(x*0.06)*Math.cos(y*0.05)*1.6 + Math.sin(x*0.18+y*0.12)*0.6 + (Math.random()-0.5)*0.4;
+    fp.setZ(i, h);
+  }
+  floorGeo.computeVertexNormals();
+  const floor = new THREE.Mesh(floorGeo, new THREE.MeshStandardMaterial({ color: 0x1d7d68, roughness: 1 }));
+  floor.rotation.x = -Math.PI/2;
+  floor.position.y = FLOOR_Y;
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  // ───────────────────────────────────────── 부유물
+  const dustCount = 480;
+  const dustGeo = new THREE.BufferGeometry();
+  const dustPos = new Float32Array(dustCount*3);
+  for (let i = 0; i < dustCount; i++) {
+    dustPos[i*3]   = (Math.random()-0.5)*180;
+    dustPos[i*3+1] = -Math.random()*40;
+    dustPos[i*3+2] = (Math.random()-0.5)*160;
+  }
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+  const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+    color: 0xcffff7, size: 0.32, transparent: true, opacity: 0.4, depthWrite: false
+  }));
+  scene.add(dust);
+
+  // ───────────────────────────────────────── 공통: 오브젝트 정리
+  function disposeObj(o) {
+    scene.remove(o);
+    o.traverse(c => {
+      if (c.geometry) c.geometry.dispose();
+      if (c.material) (Array.isArray(c.material) ? c.material : [c.material]).forEach(m => m.dispose());
+    });
+  }
+
+  // ───────────────────────────────────────── 정교한 돌맹이 지오메트리
+  function stoneNoise(x, y, z, s) {
+    return Math.sin(x*1.9 + s) * Math.cos(y*1.7 + s*1.3) * 0.55
+         + Math.sin(z*2.3 + s*0.7) * 0.42
+         + Math.sin(x*4.1 + y*3.7 + s) * 0.18
+         + Math.cos(z*5.3 + x*4.9 + s*1.7) * 0.12
+         + Math.sin(x*9.0 + s) * Math.sin(z*8.0 + s) * 0.05;   // 미세 표면 디테일
+  }
+
+  function makeStoneGeometry() {
+    const detail = Math.random() < 0.35 ? 3 : 2;               // 충분한 정점 수
+    const geo = new THREE.IcosahedronGeometry(1, detail);
+    const p = geo.attributes.position;
+    const seed = Math.random()*20;
+    const amp = 0.16 + Math.random()*0.14;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i);
+      const len = 1 + amp * stoneNoise(v.x*1.6, v.y*1.6, v.z*1.6, seed);
+      v.setLength(len);
+      p.setXYZ(i, v.x, v.y, v.z);
+    }
+    // 형태 다양화: 자갈(납작) / 둥근돌 / 길쭉한 조각
+    const form = Math.random();
+    let fx = 0.85 + Math.random()*0.4, fy = 0.85 + Math.random()*0.4, fz = 0.85 + Math.random()*0.4;
+    if (form < 0.4) fy *= 0.55 + Math.random()*0.2;            // 납작한 자갈
+    else if (form < 0.6) { fx *= 1.3; fz *= 0.7; }             // 길쭉한 돌
+    geo.scale(fx, fy, fz);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  const stonePalette = [0x6e6a63, 0x595f5a, 0x7a6c5b, 0x515b54, 0x857c70, 0x5d574f, 0x47645c, 0x6b5d52];
+  const tmpColor = new THREE.Color();
+
+  // ───────────────────────────────────────── 가라앉아 쌓이는 오브젝트 (돌 + 보물상자)
+  const settlers = [];
+  const MAX_SETTLERS = 130;
+
+  function supportHeight(x, z, r, self) {
+    let top = FLOOR_Y;
+    for (const o of settlers) {
+      const u = o.userData;
+      if (!u.settled || o === self) continue;
+      const dx = x - u.bx, dz = z - u.bz;
+      if (Math.hypot(dx, dz) < (r + u.r) * 0.72) {
+        const cand = u.by + u.r;
+        if (cand > top) top = cand;
+      }
+    }
+    return top;
+  }
+
+  function registerSettler(o, r) {
+    o.userData.r = r;
+    settlers.push(o);
+    if (settlers.length > MAX_SETTLERS) {
+      // 가장 오래된 '정착한' 오브젝트 제거
+      const idx = settlers.findIndex(s => s.userData.settled);
+      if (idx >= 0) { disposeObj(settlers[idx]); settlers.splice(idx, 1); }
+    }
+  }
+
+  function makeStone(x, z) {
+    const geo = makeStoneGeometry();
+    const base = stonePalette[Math.floor(Math.random()*stonePalette.length)];
+    tmpColor.set(base).offsetHSL((Math.random()-0.5)*0.04, (Math.random()-0.5)*0.08, (Math.random()-0.5)*0.1);
+    const mat = new THREE.MeshStandardMaterial({
+      color: tmpColor.getHex(),
+      roughness: 0.82 + Math.random()*0.16,
+      metalness: 0.04,
+      flatShading: Math.random() < 0.25
+    });
+    const m = new THREE.Mesh(geo, mat);
+    const s = 1.1 + Math.random()*2.3;
+    m.scale.setScalar(s);
+    m.castShadow = true; m.receiveShadow = true;
+    m.rotation.set(Math.random()*6, Math.random()*6, Math.random()*6);
+    m.userData = {
+      type: 'stone', bx: x, by: SURFACE_Y - 0.5, bz: z, vy: -0.05,
+      drift: (Math.random()-0.5)*0.03, sway: 0.3 + Math.random()*0.55,
+      swaySpeed: 0.6 + Math.random()*0.9, phase: Math.random()*Math.PI*2,
+      rot: new THREE.Vector3((Math.random()-0.5)*0.02, (Math.random()-0.5)*0.025, (Math.random()-0.5)*0.02),
+      settled: false
+    };
+    m.position.set(x, m.userData.by, z);
+    scene.add(m);
+    registerSettler(m, s * 0.9);
+    updateCount();
+    spawnBubbles(x, SURFACE_Y - 0.5, z);
+    return m;
+  }
+
+  function updateCount() {
+    const n = settlers.filter(s => s.userData.type === 'stone').length;
+    document.getElementById('count').textContent = n;
+  }
+
+  // ───────────────────────────────────────── 보물상자
+  function buildChest() {
+    const g = new THREE.Group();
+    const wood = new THREE.MeshStandardMaterial({ color: 0x7b4a25, roughness: 0.85, metalness: 0.05 });
+    const gold = new THREE.MeshStandardMaterial({ color: 0xd9a520, roughness: 0.35, metalness: 0.85 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.2, 1.5), wood); base.position.y = -0.1; g.add(base);
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.78, 2.2, 18, 1, false, 0, Math.PI), wood);
+    lid.rotation.z = Math.PI/2; lid.position.y = 0.5; g.add(lid);
+    for (const x of [-0.75, 0.75]) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.5, 1.56), gold); b.position.set(x, 0.1, 0); g.add(b);
+    }
+    const lock = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.42, 0.14), gold); lock.position.set(0, -0.05, 0.78); g.add(lock);
+    // 반짝이는 보물 (금화 몇 개)
+    for (let i = 0; i < 4; i++) {
+      const coin = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.05, 12), gold);
+      coin.position.set((Math.random()-0.5)*1.4, 0.45, (Math.random()-0.5)*0.9);
+      coin.rotation.set(Math.random(), Math.random(), Math.random());
+      g.add(coin);
+    }
+    g.traverse(o => { o.castShadow = true; o.receiveShadow = true; });
+    return g;
+  }
+
+  function spawnChest(x, z) {
+    const g = buildChest();
+    const s = 0.9 + Math.random()*0.8;
+    g.scale.setScalar(s);
+    g.userData = {
+      type: 'chest', bx: x, by: SURFACE_Y - 1, bz: z, vy: -0.05,
+      drift: (Math.random()-0.5)*0.015, sway: 0.15, swaySpeed: 0.5 + Math.random()*0.4,
+      phase: Math.random()*Math.PI*2,
+      rot: new THREE.Vector3(0, (Math.random()-0.5)*0.01, 0), settled: false,
+      spinY: Math.random()*6
+    };
+    g.rotation.y = g.userData.spinY;
+    g.position.set(x, g.userData.by, z);
+    scene.add(g);
+    registerSettler(g, 1.7 * s);
+    spawnBubbles(x, SURFACE_Y - 1, z);
+    return g;
+  }
+
+  // ───────────────────────────────────────── 공기방울
+  const bubbles = [];
+  const bubbleGeo = new THREE.SphereGeometry(1, 8, 8);
+  const bubbleMat = new THREE.MeshBasicMaterial({ color: 0xe4fffb, transparent: true, opacity: 0.4, depthWrite: false });
+  function spawnBubbles(x, y, z) {
+    const n = 5 + Math.floor(Math.random()*6);
+    for (let i = 0; i < n; i++) {
+      const b = new THREE.Mesh(bubbleGeo, bubbleMat);
+      b.scale.setScalar(0.1 + Math.random()*0.3);
+      b.position.set(x+(Math.random()-0.5)*2, y+(Math.random()-0.5)*1, z+(Math.random()-0.5)*2);
+      b.userData = { vy: 0.08 + Math.random()*0.16, life: 1, wob: Math.random()*Math.PI*2 };
+      scene.add(b); bubbles.push(b);
+    }
+  }
+
+  // ───────────────────────────────────────── 새우 (헤엄치는 생물)
+  const creatures = [];
+  function buildShrimp() {
+    const g = new THREE.Group();
+    const body = new THREE.MeshStandardMaterial({ color: 0xff7f50, roughness: 0.45, metalness: 0.05 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
+    const segs = 7;
+    for (let i = 0; i < segs; i++) {
+      const t = i/(segs-1);
+      const r = 0.5*(1 - 0.55*t) + 0.1;
+      const sph = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 10), body);
+      sph.position.set(-t*1.5, Math.sin(t*Math.PI)*0.25 - t*0.15, 0);
+      g.add(sph);
+    }
+    const eyeGeo = new THREE.SphereGeometry(0.1, 8, 8);
+    for (const zz of [0.2, -0.2]) { const e = new THREE.Mesh(eyeGeo, dark); e.position.set(0.28, 0.2, zz); g.add(e); }
+    for (const zz of [0.13, -0.13]) {
+      const a = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.5, 6), body);
+      a.position.set(0.7, 0.15, zz); a.rotation.z = Math.PI/2.3; a.rotation.x = (zz>0?1:-1)*0.2; g.add(a);
+    }
+    // 다리
+    for (let i = 0; i < 5; i++) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.5, 6), body);
+      leg.position.set(-i*0.25 + 0.1, -0.35, 0); leg.rotation.x = 0.3; g.add(leg);
+    }
+    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.55, 8), body);
+    tail.position.set(-1.65, 0, 0); tail.rotation.z = Math.PI/2; g.add(tail);
+    g.traverse(o => { o.castShadow = true; });
+    return g;
+  }
+
+  function spawnShrimp() {
+    if (creatures.length >= 6) return;
+    const g = buildShrimp();
+    g.scale.setScalar(0.8 + Math.random()*0.7);
+    g.userData = {
+      type: 'shrimp', x: (Math.random()-0.5)*100, z: (Math.random()-0.5)*100,
+      baseY: -6 - Math.random()*24, heading: Math.random()*Math.PI*2,
+      speed: 0.12 + Math.random()*0.12, phase: Math.random()*Math.PI*2,
+      t: 0, life: 22 + Math.random()*14, turn: 0
+    };
+    g.position.set(g.userData.x, g.userData.baseY, g.userData.z);
+    scene.add(g); creatures.push(g);
+  }
+
+  // ───────────────────────────────────────── 낚시바늘 (드리워졌다 올라감)
+  const hooks = [];
+  function buildHook() {
+    const g = new THREE.Group();
+    const metal = new THREE.MeshStandardMaterial({ color: 0xd2d8de, roughness: 0.3, metalness: 0.9 });
+    const shank = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.4, 8), metal); g.add(shank);
+    const curve = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.05, 8, 18, Math.PI*1.25), metal);
+    curve.position.set(0, -0.82, 0); curve.rotation.z = -Math.PI*0.15; g.add(curve);
+    const barb = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.22, 6), metal);
+    barb.position.set(0.34, -0.72, 0); barb.rotation.z = -0.7; g.add(barb);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.025, 8, 14), metal);
+    ring.position.set(0, 0.74, 0); ring.rotation.x = Math.PI/2; g.add(ring);
+    const bait = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.6 }));
+    bait.scale.set(1, 1.4, 1); bait.position.set(0.12, -1.0, 0); g.add(bait);
+    g.traverse(o => { o.castShadow = true; });
+    return g;
+  }
+
+  function spawnHook() {
+    if (hooks.length >= 2) return;
+    const x = (Math.random()-0.5)*70, z = -20 + Math.random()*40;
+    const g = buildHook();
+    g.position.set(x, SURFACE_Y - 1, z);
+    scene.add(g);
+    // 줄(체인)
+    const chain = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.02, 0.02, 1, 6),
+      new THREE.MeshBasicMaterial({ color: 0xeafff9, transparent: true, opacity: 0.5 })
+    );
+    scene.add(chain);
+    g.userData = {
+      x, z, y: SURFACE_Y - 1, target: -10 - Math.random()*18,
+      state: 'down', dwell: 0, phase: Math.random()*Math.PI*2, chain
+    };
+    hooks.push(g);
+  }
+
+  // ───────────────────────────────────────── 물리 상수
+  const GRAV = 0.010, WATER_DRAG = 0.992;
+
+  function updateSettlers(t) {
+    for (const o of settlers) {
+      const u = o.userData;
+      if (u.settled) continue;
+      u.vy -= GRAV; u.vy *= WATER_DRAG;
+      u.by += u.vy;
+      u.bx += u.drift * (1 + Math.sin(t*0.2 + u.phase)*0.5);
+
+      const restY = supportHeight(u.bx, u.bz, u.r, o) + u.r;
+      if (u.by <= restY) {
+        u.by = restY; u.settled = true;
+        o.position.set(u.bx, u.by, u.bz);
+        spawnBubbles(u.bx, u.by, u.bz);
+        continue;
+      }
+      const swayX = Math.sin(t*u.swaySpeed + u.phase) * u.sway;
+      const swayZ = Math.cos(t*u.swaySpeed*0.8 + u.phase) * u.sway * 0.6;
+      o.position.set(u.bx + swayX, u.by + Math.sin(t*1.3 + u.phase)*0.12, u.bz + swayZ);
+      if (u.type === 'stone') {
+        o.rotation.x += u.rot.x; o.rotation.y += u.rot.y; o.rotation.z += u.rot.z;
+      } else {
+        o.rotation.y += u.rot.y;
+      }
+    }
+  }
+
+  function updateCreatures() {
+    for (let i = creatures.length-1; i >= 0; i--) {
+      const g = creatures[i]; const u = g.userData;
+      u.t += 0.016;
+      if (Math.random() < 0.01) u.turn = (Math.random()-0.5)*0.04;
+      u.heading += u.turn;
+      u.x += Math.cos(u.heading) * u.speed;
+      u.z += Math.sin(u.heading) * u.speed;
+      if (Math.abs(u.x) > 70 || Math.abs(u.z) > 70) u.heading += Math.PI;   // 경계에서 돌기
+      const y = u.baseY + Math.sin(u.t*2.5 + u.phase)*0.9;
+      g.position.set(u.x, y, u.z);
+      g.rotation.y = -u.heading;
+      g.rotation.z = Math.sin(u.t*8)*0.12;     // 꼬리 흔들기
+      // 수명 끝 → 위로 헤엄쳐 사라짐
+      if (u.t > u.life) { u.baseY += 0.15; if (u.baseY > SURFACE_Y) { disposeObj(g); creatures.splice(i, 1); } }
+    }
+  }
+
+  function updateHooks(t) {
+    for (let i = hooks.length-1; i >= 0; i--) {
+      const g = hooks[i]; const u = g.userData;
+      if (u.state === 'down') { u.y -= 0.12; if (u.y <= u.target) { u.y = u.target; u.state = 'dwell'; u.dwell = 120; } }
+      else if (u.state === 'dwell') { if (--u.dwell <= 0) u.state = 'up'; }
+      else { u.y += 0.14; }
+      const sx = u.x + Math.sin(t*0.8 + u.phase)*0.7;   // 물결에 흔들림
+      g.position.set(sx, u.y, u.z);
+      g.rotation.z = Math.sin(t*0.8 + u.phase)*0.08;
+      // 줄 갱신 (수면 ~ 바늘 윗고리)
+      const topY = u.y + 0.74, len = SURFACE_Y - topY;
+      u.chain.position.set(sx, (SURFACE_Y + topY)/2, u.z);
+      u.chain.scale.y = Math.max(len, 0.01);
+      if (u.state === 'up' && u.y > SURFACE_Y) { disposeObj(g); disposeObj(u.chain); hooks.splice(i, 1); }
+    }
+  }
+
+  function updateBubbles() {
+    for (let i = bubbles.length-1; i >= 0; i--) {
+      const b = bubbles[i];
+      b.position.y += b.userData.vy;
+      b.userData.wob += 0.1;
+      b.position.x += Math.sin(b.userData.wob)*0.02;
+      b.userData.life -= 0.012;
+      b.material.opacity = 0.4 * b.userData.life;
+      if (b.userData.life <= 0 || b.position.y > SURFACE_Y + 1) { scene.remove(b); bubbles.splice(i, 1); }
+    }
+  }
+
+  // ───────────────────────────────────────── 수면 물결
+  function rippleSurface(t) {
+    const pos = surfGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = surfBase[i*3], y = surfBase[i*3+1];
+      pos.setZ(i, Math.sin(x*0.08 + t*1.1)*1.4 + Math.cos(y*0.07 - t*0.9)*1.4 + Math.sin((x+y)*0.05 + t*1.5)*0.7);
+    }
+    pos.needsUpdate = true;
+    surfGeo.computeVertexNormals();
+  }
+
+  // ───────────────────────────────────────── 렌더 루프
+  const clock = new THREE.Clock();
+  function animate() {
+    requestAnimationFrame(animate);
+    const t = clock.getElapsedTime();
+
+    rippleSurface(t);
+    updateSettlers(t);
+    updateCreatures();
+    updateHooks(t);
+    updateBubbles();
+
+    caustic.position.x = Math.sin(t*0.6)*40;
+    caustic.position.z = Math.cos(t*0.5)*40;
+    caustic.intensity = 0.5 + Math.sin(t*2.3)*0.22;
+    glowMat.opacity = 0.05 + Math.sin(t*0.8)*0.03;
+
+    rayGroup.children.forEach((r) => {
+      r.material.opacity = 0.035 + Math.sin(t*0.8 + r.userData.phase)*0.025;
+      r.rotation.z += 0.0003;
+    });
+
+    const dp = dust.geometry.attributes.position;
+    for (let i = 0; i < dustCount; i++) {
+      let y = dp.getY(i) - 0.012;
+      if (y < -40) y = -1;
+      dp.setY(i, y);
+    }
+    dp.needsUpdate = true;
+
+    camera.position.x = Math.sin(t*0.15)*3;
+    camera.position.z = 44 + Math.sin(t*0.1)*2;
+    camera.lookAt(0, -18, -2);
+
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  window.addEventListener('resize', () => {
+    camera.aspect = innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  // ───────────────────────────────────────── 클릭 → 수면 위치로 돌
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  function dropAtScreen(clientX, clientY) {
+    ndc.x = (clientX / innerWidth) * 2 - 1;
+    ndc.y = -(clientY / innerHeight) * 2 + 1;
+    raycaster.setFromCamera(ndc, camera);
+    const hit = raycaster.intersectObject(surface, false);
+    if (hit.length) makeStone(hit[0].point.x, hit[0].point.z);
+    else makeStone(ndc.x*45, -10 + Math.random()*20);
+  }
+
+  const statusEl = document.getElementById('status');
+  let statusTimer;
+  function setStatus(msg, autohide) {
+    statusEl.textContent = msg; statusEl.style.opacity = '1';
+    clearTimeout(statusTimer);
+    if (autohide) statusTimer = setTimeout(() => statusEl.style.opacity = '0', 2600);
+  }
+
+  app.addEventListener('pointerdown', (e) => dropAtScreen(e.clientX, e.clientY));
+
+  // ───────────────────────────────────────── 무작위 바다 오브젝트 스포너
+  let spawnerStarted = false;
+  function startSpawner() {
+    if (spawnerStarted) return; spawnerStarted = true;
+    spawnShrimp(); spawnShrimp();
+    setInterval(() => {
+      const r = Math.random();
+      if (r < 0.45) spawnShrimp();
+      else if (r < 0.75) spawnHook();
+      else {
+        // 보물상자는 수면 위 랜덤 위치에서 떨어짐
+        spawnChest((Math.random()-0.5)*55, -15 + Math.random()*30);
+        setStatus('🧰 보물상자가 가라앉습니다…', true);
+      }
+    }, 4500);
+  }
+
+  // ───────────────────────────────────────── (옵션) MediaPipe 손 추적
+  const video = document.getElementById('cam');
+  const camWrap = document.getElementById('camWrap');
+  const camCanvas = document.getElementById('camCanvas');
+  const cctx = camCanvas.getContext('2d');
+  let lastFist = false, handCooldown = 0;
+
+  function isFist(lm) {
+    const tips = [8,12,16,20], pips = [6,10,14,18];
+    let folded = 0;
+    for (let i = 0; i < 4; i++) if (lm[tips[i]].y > lm[pips[i]].y) folded++;
+    return folded >= 3;
+  }
+
+  function onHands(results) {
+    cctx.clearRect(0, 0, camCanvas.width, camCanvas.height);
+    const hands = results.multiHandLandmarks;
+    if (hands && hands.length) {
+      const lm = hands[0];
+      cctx.fillStyle = '#7fffe9';
+      for (const p of lm) { cctx.beginPath(); cctx.arc(p.x*camCanvas.width, p.y*camCanvas.height, 3, 0, Math.PI*2); cctx.fill(); }
+      const fist = isFist(lm);
+      if (fist && !lastFist && handCooldown <= 0) {
+        dropAtScreen((1 - lm[9].x) * innerWidth, lm[9].y * innerHeight);
+        handCooldown = 12; setStatus('✊ 돌을 떨어뜨렸어요!', true);
+      }
+      lastFist = fist;
+    } else lastFist = false;
+    if (handCooldown > 0) handCooldown--;
+  }
+
+  async function startCamera() {
+    if (typeof Hands === 'undefined') return;
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false }); }
+    catch (e) { setStatus('📷 클릭으로 돌을 떨어뜨려 보세요.', true); return; }
+    video.srcObject = stream; await video.play();
+    camCanvas.width = 180; camCanvas.height = 135;
+    camWrap.classList.remove('hidden');
+    const hands = new Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+    hands.onResults(onHands);
+    setStatus('🖱️ 클릭하거나 ✊ 손을 쥐어 돌을 떨어뜨리세요!', true);
+    (async function loop() {
+      if (video.readyState >= 2) { try { await hands.send({ image: video }); } catch (e) {} }
+      requestAnimationFrame(loop);
+    })();
+  }
+
+  // ───────────────────────────────────────── 시작
+  const intro = document.getElementById('intro');
+  document.getElementById('startBtn').addEventListener('click', () => {
+    intro.classList.add('gone');
+    setTimeout(() => intro.remove(), 800);
+    setStatus('🖱️ 수면을 클릭해 돌을 쌓아보세요!', true);
+    for (let i = 0; i < 5; i++) setTimeout(() => makeStone((Math.random()-0.5)*40, -10 + Math.random()*20), i*220);
+    startSpawner();
+    startCamera();
+  });
+
+})();
+</script>
+</body>
+</html>

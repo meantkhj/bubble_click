@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>비눗방울 놀이 — Hand & Face Media Art</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: -apple-system, "Segoe UI", system-ui, sans-serif; }
+  #video {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; transform: scaleX(-1); /* 거울 모드 */
+    z-index: 0;
+  }
+  #gl { position: fixed; inset: 0; z-index: 1; }
+  #hud {
+    position: fixed; left: 14px; top: 14px; z-index: 3;
+    color: #fff; font-size: 13px; line-height: 1.5;
+    background: rgba(0,0,0,.35); padding: 10px 14px; border-radius: 10px;
+    backdrop-filter: blur(6px); pointer-events: none; min-width: 180px;
+  }
+  #hud b { color: #8fe3ff; }
+  #help {
+    position: fixed; right: 14px; bottom: 14px; z-index: 3;
+    color: #fff; font-size: 12px; line-height: 1.6; text-align: right;
+    background: rgba(0,0,0,.30); padding: 10px 14px; border-radius: 10px;
+    backdrop-filter: blur(6px); pointer-events: none;
+  }
+  #overlay {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 40%, #122 0%, #000 80%);
+    color: #fff; text-align: center; gap: 18px;
+  }
+  #overlay h1 { font-size: 28px; font-weight: 700; letter-spacing: -.5px; }
+  #overlay p { font-size: 14px; color: #9fb; max-width: 420px; line-height: 1.6; }
+  #startBtn {
+    margin-top: 8px; padding: 14px 34px; font-size: 16px; font-weight: 600;
+    color: #002; background: linear-gradient(135deg,#9ff,#bdf,#fbd);
+    border: none; border-radius: 999px; cursor: pointer;
+    box-shadow: 0 8px 30px rgba(150,220,255,.4);
+  }
+  #startBtn:active { transform: scale(.97); }
+  #status { font-size: 13px; color: #7df; min-height: 18px; }
+  #controls {
+    position: fixed; left: 14px; bottom: 14px; z-index: 4;
+    background: rgba(0,0,0,.40); padding: 12px 14px; border-radius: 12px;
+    backdrop-filter: blur(8px); color: #fff; font-size: 12px;
+    display: flex; flex-direction: column; gap: 8px; width: 238px;
+    max-height: calc(100vh - 28px); overflow-y: auto;
+    pointer-events: auto; user-select: none;
+  }
+  #controls .title { font-weight: 700; color: #8fe3ff; margin: 2px 0; }
+  #controls .row { display: grid; grid-template-columns: 58px 1fr 38px; align-items: center; gap: 8px; }
+  #controls label { opacity: .85; }
+  #controls input[type=range] { width: 100%; accent-color: #8fe3ff; cursor: pointer; }
+  #controls input[type=color] { width: 100%; height: 24px; padding: 0; border: 1px solid rgba(255,255,255,.2); border-radius: 6px; background: none; cursor: pointer; }
+  #controls .val { text-align: right; font-variant-numeric: tabular-nums; color: #bdf; }
+  #controls .shapes { display: flex; flex-wrap: wrap; gap: 5px; }
+  #controls .shapes button {
+    flex: 1 1 28%; padding: 5px 4px; font-size: 11px; color: #cde;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.15);
+    border-radius: 7px; cursor: pointer; transition: .12s;
+  }
+  #controls .shapes button:hover { background: rgba(255,255,255,.16); }
+  #controls .shapes button.active { background: #8fe3ff; color: #013; border-color: #8fe3ff; font-weight: 700; }
+</style>
+</head>
+<body>
+  <video id="video" playsinline muted></video>
+  <canvas id="gl"></canvas>
+
+  <div id="hud">
+    <div>손: <b id="hHands">0</b></div>
+    <div>핀치: <b id="hPinch">-</b></div>
+    <div>모양: <b id="hShape">-</b></div>
+    <div>불기: <b id="hBlow">-</b></div>
+    <div>방울: <b id="hCount">0</b></div>
+  </div>
+
+  <div id="controls">
+    <div class="title">🫧 비눗방울</div>
+    <div class="row"><label>흔들림</label><input id="cWobble" type="range" min="0" max="0.12" step="0.005" value="0.045"><span class="val" id="vWobble"></span></div>
+    <div class="row"><label>무지개</label><input id="cVivid" type="range" min="0" max="1.6" step="0.05" value="1"><span class="val" id="vVivid"></span></div>
+    <div class="row"><label>무늬</label><input id="cNoise" type="range" min="0" max="1.5" step="0.05" value="0.55"><span class="val" id="vNoise"></span></div>
+    <div class="row"><label>불투명도</label><input id="cAlpha" type="range" min="0.2" max="1.6" step="0.05" value="1"><span class="val" id="vAlpha"></span></div>
+    <div class="row"><label>색감</label><input id="cThick" type="range" min="200" max="900" step="10" value="470"><span class="val" id="vThick2"></span></div>
+
+    <div class="title">💨 움직임</div>
+    <div class="row"><label>크기</label><input id="cSize" type="range" min="0.4" max="2.2" step="0.05" value="1"><span class="val" id="vSize"></span></div>
+    <div class="row"><label>속도</label><input id="cSpeed" type="range" min="0.4" max="5" step="0.1" value="2.4"><span class="val" id="vSpeed"></span></div>
+    <div class="row"><label>터짐</label><input id="cPop" type="range" min="0.05" max="1.5" step="0.05" value="0.4"><span class="val" id="vPop"></span></div>
+
+    <div class="title">🌬️ 환경</div>
+    <div class="row"><label>바람 ↔</label><input id="cWindX" type="range" min="-3" max="3" step="0.1" value="0"><span class="val" id="vWindX"></span></div>
+    <div class="row"><label>바람 ↕</label><input id="cWindY" type="range" min="-3" max="3" step="0.1" value="0"><span class="val" id="vWindY"></span></div>
+    <div class="row"><label>배경</label><input id="cBg" type="color" value="#05060f"><span class="val"></span></div>
+
+    <div class="title">🔷 모양</div>
+    <div class="shapes">
+      <button data-shape="cycle" class="active">순환</button>
+      <button data-shape="circle">● 원</button>
+      <button data-shape="triangle">▲ 삼각</button>
+      <button data-shape="square">■ 사각</button>
+      <button data-shape="star">★ 별</button>
+    </div>
+
+    <div class="title">✨ Bloom</div>
+    <div class="row"><label>세기</label><input id="bStrength" type="range" min="0" max="2" step="0.01" value="0.42"><span class="val" id="vStrength"></span></div>
+    <div class="row"><label>반경</label><input id="bRadius" type="range" min="0" max="1" step="0.01" value="0.50"><span class="val" id="vRadius"></span></div>
+    <div class="row"><label>임계값</label><input id="bThreshold" type="range" min="0" max="1" step="0.01" value="0.12"><span class="val" id="vThreshold"></span></div>
+  </div>
+
+  <div id="help">
+    화면을 <b>클릭</b>하면 비눗방울 생성 💨<br>
+    클릭마다 모양 순환: ● 원 → ▲ 삼각 → ■ 사각 → ★ 별<br>
+    <span style="opacity:.7">드래그하면 연속으로 뿜어져요</span>
+  </div>
+
+  <div id="overlay">
+    <h1>🫧 비눗방울 놀이</h1>
+    <p>화면을 클릭하면 그 자리에서 비눗방울이 만들어져 앞으로 날아갑니다.<br>클릭할 때마다 모양이 원 → 삼각형 → 사각형 → 별로 바뀌어요.</p>
+    <button id="startBtn">시작하기</button>
+    <div id="status"></div>
+  </div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from "https://unpkg.com/three@0.160.0/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "https://unpkg.com/three@0.160.0/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "https://unpkg.com/three@0.160.0/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "https://unpkg.com/three@0.160.0/examples/jsm/postprocessing/OutputPass.js";
+import { HandLandmarker, FaceLandmarker, FilesetResolver }
+  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.12";
+
+/* ===================== 튜닝 상수 ===================== */
+const PINCH_THRESH   = 0.40;  // 핀치 판정 (엄지-검지 거리 / 손크기)
+const BLOW_THRESH    = 0.45;  // mouthPucker 임계값
+const BLOW_HOLD_MS   = 220;   // 불기 유지 시간
+const FORM_GROW      = 1.0;   // 틀 크기 배수
+const BUBBLE_SPEED   = 2.4;   // 발사 속도
+const BUBBLE_LIFE    = 9.0;   // 수명(초)
+const FACE_EVERY     = 2;     // 얼굴 추론 프레임 간격(성능)
+
+/* ===================== DOM ===================== */
+const video   = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const startBtn= document.getElementById('startBtn');
+const statusEl= document.getElementById('status');
+const hud = {
+  hands: document.getElementById('hHands'),
+  pinch: document.getElementById('hPinch'),
+  shape: document.getElementById('hShape'),
+  blow:  document.getElementById('hBlow'),
+  count: document.getElementById('hCount'),
+};
+
+/* ===================== Three.js 셋업 ===================== */
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gl'), alpha: true, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 100);
+camera.position.set(0, 0, 6);
+
+/* Bloom 후처리 — 비눗방울의 영롱한 빛 번짐 */
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(innerWidth, innerHeight),
+  0.42,  // strength (빛 번짐 세기 — 살짝만)
+  0.5,   // radius
+  0.12   // threshold (밝은 부분만 은은하게 번짐)
+);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// 사용자 조절 설정값 (슬라이더로 실시간 변경)
+const cfg = {
+  wobble: 0.045, vivid: 1.0, noise: 0.55, alpha: 1.0, thick: 470,
+  size: 1.0, speed: 2.4, pop: 0.4, shape: 'cycle',
+  windX: 0, windY: 0,
+};
+
+function bindSlider(id, valId, set) {
+  const el = document.getElementById(id), valEl = document.getElementById(valId);
+  const apply = () => {
+    const v = parseFloat(el.value); set(v);
+    valEl.textContent = Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2);
+  };
+  el.addEventListener('input', apply); apply();
+}
+// 비눗방울
+bindSlider('cWobble', 'vWobble', v => cfg.wobble = v);
+bindSlider('cVivid',  'vVivid',  v => cfg.vivid  = v);
+bindSlider('cNoise',  'vNoise',  v => cfg.noise  = v);
+bindSlider('cAlpha',  'vAlpha',  v => cfg.alpha  = v);
+bindSlider('cThick',  'vThick2', v => cfg.thick  = v);
+// 움직임
+bindSlider('cSize',   'vSize',   v => cfg.size   = v);
+bindSlider('cSpeed',  'vSpeed',  v => cfg.speed  = v);
+bindSlider('cPop',    'vPop',    v => cfg.pop    = v);
+// 환경(바람 · 배경색)
+bindSlider('cWindX',  'vWindX',  v => cfg.windX  = v);
+bindSlider('cWindY',  'vWindY',  v => cfg.windY  = v);
+const bgInput = document.getElementById('cBg');
+function applyBg(){ renderer.setClearColor(new THREE.Color(bgInput.value), 1); }
+bgInput.addEventListener('input', applyBg); applyBg();
+// Bloom
+bindSlider('bStrength',  'vStrength',  v => bloomPass.strength  = v);
+bindSlider('bRadius',    'vRadius',    v => bloomPass.radius     = v);
+bindSlider('bThreshold', 'vThreshold', v => bloomPass.threshold  = v);
+// 모양 직접 선택
+document.querySelectorAll('#controls .shapes button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#controls .shapes button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    cfg.shape = btn.dataset.shape;
+  });
+});
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  bloomPass.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+/* 정규화 좌표(이미 거울 반영) → z평면 월드좌표 */
+const _v = new THREE.Vector3();
+function screenToWorld(nx, ny, zPlane = 0) {
+  _v.set(nx*2-1, -(ny*2-1), 0.5).unproject(camera);
+  _v.sub(camera.position);
+  const dist = (zPlane - camera.position.z) / _v.z;
+  return camera.position.clone().add(_v.multiplyScalar(dist));
+}
+
+/* ===================== 비눗방울 셰이더 ===================== */
+const NOISE_GLSL = `
+vec3 mod289(vec3 x){return x-floor(x*(1.0/289.0))*289.0;}
+vec4 mod289(vec4 x){return x-floor(x*(1.0/289.0))*289.0;}
+vec4 permute(vec4 x){return mod289(((x*34.0)+1.0)*x);}
+vec4 taylorInvSqrt(vec4 r){return 1.79284291400159-0.85373472095314*r;}
+float snoise(vec3 v){
+  const vec2 C=vec2(1.0/6.0,1.0/3.0); const vec4 D=vec4(0.0,0.5,1.0,2.0);
+  vec3 i=floor(v+dot(v,C.yyy)); vec3 x0=v-i+dot(i,C.xxx);
+  vec3 g=step(x0.yzx,x0.xyz); vec3 l=1.0-g; vec3 i1=min(g.xyz,l.zxy); vec3 i2=max(g.xyz,l.zxy);
+  vec3 x1=x0-i1+C.xxx; vec3 x2=x0-i2+C.yyy; vec3 x3=x0-D.yyy;
+  i=mod289(i);
+  vec4 p=permute(permute(permute(i.z+vec4(0.0,i1.z,i2.z,1.0))+i.y+vec4(0.0,i1.y,i2.y,1.0))+i.x+vec4(0.0,i1.x,i2.x,1.0));
+  float n_=0.142857142857; vec3 ns=n_*D.wyz-D.xzx;
+  vec4 j=p-49.0*floor(p*ns.z*ns.z);
+  vec4 x_=floor(j*ns.z); vec4 y_=floor(j-7.0*x_);
+  vec4 x=x_*ns.x+ns.yyyy; vec4 y=y_*ns.x+ns.yyyy; vec4 h=1.0-abs(x)-abs(y);
+  vec4 b0=vec4(x.xy,y.xy); vec4 b1=vec4(x.zw,y.zw);
+  vec4 s0=floor(b0)*2.0+1.0; vec4 s1=floor(b1)*2.0+1.0; vec4 sh=-step(h,vec4(0.0));
+  vec4 a0=b0.xzyw+s0.xzyw*sh.xxyy; vec4 a1=b1.xzyw+s1.xzyw*sh.zzww;
+  vec3 p0=vec3(a0.xy,h.x); vec3 p1=vec3(a0.zw,h.y); vec3 p2=vec3(a1.xy,h.z); vec3 p3=vec3(a1.zw,h.w);
+  vec4 norm=taylorInvSqrt(vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3)));
+  p0*=norm.x;p1*=norm.y;p2*=norm.z;p3*=norm.w;
+  vec4 m=max(0.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.0); m=m*m;
+  return 42.0*dot(m*m,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));
+}`;
+
+const VERT = `
+uniform float uTime; uniform float uAmp; uniform float uFreq;
+varying vec3 vNormal; varying vec3 vView; varying vec3 vPos;
+${NOISE_GLSL}
+void main(){
+  // 크고 느린 일렁임 위주 + 아주 약한 잔물결 = 실제 비눗막의 잔잔한 표면장력
+  float n  = snoise(position*uFreq + uTime*0.28);
+  float n2 = snoise(position*uFreq*2.4 + uTime*0.5)*0.22;
+  float disp = (n+n2)*uAmp;
+  vec3 p = position + normal*disp;
+  vPos = p; // 두께 노이즈는 프래그먼트에서 픽셀단위로 계산 → 면(삼각형)이 안 보임
+  vec4 mv = modelViewMatrix*vec4(p,1.0);
+  vView = normalize(-mv.xyz);
+  vNormal = normalize(normalMatrix*normal);
+  gl_Position = projectionMatrix*mv;
+}`;
+
+const FRAG = `
+precision highp float;
+#define PI 3.14159265359
+uniform float uTime, uOpacity, uVivid, uNoise, uAlpha, uThick;
+varying vec3 vNormal; varying vec3 vView; varying vec3 vPos;
+${NOISE_GLSL}
+// 가시광 파장(nm) → RGB 근사 (380~700nm)
+vec3 wl2rgb(float wl){
+  vec3 c;
+  if(wl<440.0)      c=vec3(-(wl-440.0)/60.0, 0.0, 1.0);
+  else if(wl<490.0) c=vec3(0.0, (wl-440.0)/50.0, 1.0);
+  else if(wl<510.0) c=vec3(0.0, 1.0, -(wl-510.0)/20.0);
+  else if(wl<580.0) c=vec3((wl-510.0)/70.0, 1.0, 0.0);
+  else if(wl<645.0) c=vec3(1.0, -(wl-645.0)/65.0, 0.0);
+  else              c=vec3(1.0, 0.0, 0.0);
+  return clamp(c, 0.0, 1.0);
+}
+// 박막 간섭을 가시광 스펙트럼 전체로 적분 → 자연스러운(파스텔) 무지개색
+vec3 thinFilm(float d, float ndv){
+  float nFilm = 1.33;                                 // 비누막 굴절률
+  // 공기→막 굴절(스넬 법칙) 후, 막 내부 각도로 광로차 계산 → 각도별 색 이동이 사실적
+  float sinI = sqrt(max(0.0, 1.0 - ndv*ndv));
+  float cosT = sqrt(max(0.0, 1.0 - (sinI*sinI)/(nFilm*nFilm)));
+  float opd  = 2.0 * nFilm * d * cosT;                // 광로차(nm)
+  vec3 sum = vec3(0.0), wsum = vec3(0.0);
+  const int N = 18;
+  for(int i=0;i<N;i++){
+    float wl = 380.0 + (float(i)+0.5)*(320.0/float(N));
+    vec3 w = wl2rgb(wl);
+    float R = 0.5 + 0.5*cos(2.0*PI*opd/wl + PI);      // 파장별 반사율(위상 반전 포함)
+    sum += R*w; wsum += w;
+  }
+  return sum / max(wsum, vec3(1e-3));                 // 채널별 정규화 → 두께≈0이면 흰빛
+}
+void main(){
+  vec3 N=normalize(vNormal); vec3 V=normalize(vView);
+  float ndv = max(dot(N,V), 0.0);
+  // 비누막 두께 맵(nm): 픽셀단위로 계산 → 면(삼각형) 안 보임
+  // 중력으로 위가 얇고(맑음)·아래가 두꺼움 + 여러 스케일의 흐르는 소용돌이
+  // 큰 흐름(중력 그라데이션)은 유지하고, 무늬(얼룩)는 uNoise로 조절 — 주파수·진폭을 낮춰 부드럽게
+  float thick = uThick
+              + (-vPos.y) * 260.0
+              + ( snoise(vPos*1.3 + vec3(0.0, -uTime*0.20, 0.0)) * 150.0
+                + snoise(vPos*3.0 - uTime*0.08) * 55.0
+                + snoise(vPos*7.0 + uTime*0.04) * 20.0 ) * uNoise;
+  thick = max(thick, 40.0);
+  vec3 col = thinFilm(thick, ndv);
+  // 무지개색 진하기(채도) 조절
+  float m = (col.r+col.g+col.b)/3.0;
+  col = clamp(mix(vec3(m), col, uVivid), 0.0, 1.0);
+  // 넓고 부드러운 프레넬 → 딱딱한 외곽선 대신 은은한 사텐 빛
+  float fres = pow(1.0 - ndv, 1.7);
+  // 작고 부드러운 하이라이트 한 점
+  float spec = pow(ndv, 60.0);
+  // 거의 투명, 막 전체에 옅은 간섭색 + 가장자리 강조
+  float a = ((0.05 + fres*0.45)*uAlpha + spec*0.3) * uOpacity;
+  gl_FragColor = vec4(col + spec*0.5, a);
+}`;
+
+function makeBubbleMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime:    { value: 0 },
+      uAmp:     { value: 0.035 },
+      uFreq:    { value: 1.4 },
+      uOpacity: { value: 1.0 },
+      uVivid:   { value: 1.0 },
+      uNoise:   { value: 0.55 },
+      uAlpha:   { value: 1.0 },
+      uThick:   { value: 470.0 },
+    },
+    vertexShader: VERT, fragmentShader: FRAG,
+    transparent: true, side: THREE.DoubleSide,
+    depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+}
+
+/* ===================== 모양 지오메트리 ===================== */
+// 구를 변형해 단면 실루엣을 만든다 (정점은 셰이더에서 꿀렁임). 매끈하게 보이도록 detail 높게.
+function deformSphere(rFn, flatZ = 0.85) {
+  const g = new THREE.IcosahedronGeometry(1, 7);
+  const pos = g.attributes.position;
+  for (let i=0;i<pos.count;i++){
+    const x=pos.getX(i), y=pos.getY(i), z=pos.getZ(i);
+    const f = rFn(Math.atan2(y,x));
+    pos.setX(i, x*f); pos.setY(i, y*f); pos.setZ(i, z*flatZ);
+  }
+  pos.needsUpdate = true; g.computeVertexNormals();
+  return g;
+}
+// 정다각형 실루엣 (n=3 삼각, n=4 사각): 코너는 r=1, 변 중앙은 cos(π/n)
+function polyR(a, n){
+  const sec = (Math.PI*2)/n;
+  const m = ((a % sec)+sec)%sec;
+  return Math.cos(Math.PI/n) / Math.cos(m - Math.PI/n);
+}
+// 별(5각): 섹터 중앙이 뾰족
+function starR(a){
+  const k = 5, sec = (Math.PI*2)/k;
+  const m = (((a % sec)+sec)%sec)/sec;   // 0..1
+  const t = Math.abs(m*2-1);             // 0 중앙, 1 끝
+  return 0.42 + 0.58*(1-t);
+}
+
+const geomBuilders = {
+  circle:   () => deformSphere(()=>1.0, 0.9),
+  triangle: () => deformSphere(a=>polyR(a,3), 0.82),
+  square:   () => deformSphere(a=>polyR(a,4), 0.82),
+  star:     () => deformSphere(a=>starR(a), 0.8),
+};
+const geomCache = {};
+function getGeometry(shape) {
+  if (!geomCache[shape]) geomCache[shape] = geomBuilders[shape]();
+  return geomCache[shape];
+}
+const SHAPE_NAME = { circle:'● 원', triangle:'▲ 삼각형', square:'■ 사각형', star:'★ 별' };
+
+/* ===================== 미리보기 틀 + 날아가는 방울 ===================== */
+// 슬라이더 설정값을 셰이더 uniform에 반영 (uOpacity는 터질 때 페이드용이라 건드리지 않음)
+function applyCfgToMat(mat) {
+  const u = mat.uniforms;
+  u.uAmp.value   = cfg.wobble;
+  u.uVivid.value = cfg.vivid;
+  u.uNoise.value = cfg.noise;
+  u.uAlpha.value = cfg.alpha;
+  u.uThick.value = cfg.thick;
+}
+
+const previewMat = makeBubbleMaterial();
+previewMat.uniforms.uAmp.value = 0.025;
+const preview = new THREE.Mesh(getGeometry('circle'), previewMat);
+preview.visible = false;
+scene.add(preview);
+let previewShape = 'circle';
+
+const bubbles = [];
+function spawnBubble(shape, position, radius) {
+  const mat = makeBubbleMaterial();
+  mat.uniforms.uFreq.value = 1.5;
+  applyCfgToMat(mat); // 현재 슬라이더 값 반영
+  const mesh = new THREE.Mesh(getGeometry(shape), mat);
+  mesh.position.copy(position);
+  mesh.scale.setScalar(radius);
+  mesh.rotation.set(Math.random()*6.28, Math.random()*6.28, 0);
+  scene.add(mesh);
+  bubbles.push({
+    mesh, mat, baseScale: radius,
+    // 수명을 랜덤하게 → 날아가다 제각각의 순간에 터짐
+    life: 2.0 + Math.random()*BUBBLE_LIFE,
+    vel: new THREE.Vector3((Math.random()-0.5)*0.6, 0.5+Math.random()*0.4, -cfg.speed),
+    spin: (Math.random()-0.5)*0.6, phase: Math.random()*6.28,
+    age: 0, popping: false, popT: 0,
+  });
+}
+
+/* ---------- 터질 때 흩날리는 미세한 물보라(미스트) ---------- */
+// 부드러운 원형 스프라이트(물방울) 텍스처를 캔버스로 생성
+function makeDropTexture(){
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d').createRadialGradient(32,32,0, 32,32,32);
+  g.addColorStop(0.0, 'rgba(255,255,255,0.95)');
+  g.addColorStop(0.35,'rgba(225,242,255,0.55)');
+  g.addColorStop(1.0, 'rgba(210,235,255,0.0)');
+  const ctx = c.getContext('2d'); ctx.fillStyle = g; ctx.fillRect(0,0,64,64);
+  const t = new THREE.CanvasTexture(c); return t;
+}
+const dropTex = makeDropTexture();
+const splashes = [];
+function spawnSplash(pos, radius) {
+  // 막이 터지며 잘게 부서진 물안개: 많고 작은 입자
+  const n = 26 + Math.floor(Math.random()*16);
+  const positions = new Float32Array(n*3);
+  const vels = [];
+  for (let k=0;k<n;k++){
+    positions[k*3]=pos.x; positions[k*3+1]=pos.y; positions[k*3+2]=pos.z;
+    // 막의 면을 따라 바깥으로 퍼지듯(z 성분 작게) 흩어짐 + 속도 편차 큼
+    const dir = new THREE.Vector3(Math.random()-0.5, Math.random()-0.5, (Math.random()-0.5)*0.5).normalize();
+    const sp = radius*(1.0 + Math.pow(Math.random(),2)*3.5);
+    vels.push(dir.multiplyScalar(sp));
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const mat = new THREE.PointsMaterial({
+    size: radius*0.10, map: dropTex, color: 0xeaf4ff,
+    transparent: true, opacity: 0.85, depthWrite: false,
+    blending: THREE.NormalBlending, sizeAttenuation: true,
+  });
+  const pts = new THREE.Points(geo, mat);
+  scene.add(pts);
+  splashes.push({ pts, geo, mat, vels, n, age:0, life:0.5+Math.random()*0.3, baseSize: mat.size });
+}
+function updateDroplets(dt) {
+  for (let i=splashes.length-1;i>=0;i--){
+    const s = splashes[i];
+    s.age += dt;
+    const arr = s.geo.attributes.position.array;
+    for (let k=0;k<s.n;k++){
+      const v = s.vels[k];
+      v.y += (-5.5 + cfg.windY)*dt;   // 중력 + 바람
+      v.x += cfg.windX*dt;
+      v.multiplyScalar(0.90);          // 공기저항으로 금세 느려짐
+      arr[k*3]+=v.x*dt; arr[k*3+1]+=v.y*dt; arr[k*3+2]+=v.z*dt;
+    }
+    s.geo.attributes.position.needsUpdate = true;
+    const kk = s.age/s.life;
+    s.mat.opacity = Math.max(0, 0.85*(1-kk*kk)); // 끝에서 빠르게 사라짐
+    s.mat.size = s.baseSize*(1 - 0.5*kk);        // 증발하듯 작아짐
+    if (s.age >= s.life){ scene.remove(s.pts); s.geo.dispose(); s.mat.dispose(); splashes.splice(i,1); }
+  }
+}
+
+function popBubble(b){ b.popping = true; spawnSplash(b.mesh.position, b.baseScale); }
+
+function updateBubbles(dt, t) {
+  for (let i=bubbles.length-1;i>=0;i--){
+    const b = bubbles[i];
+    b.mat.uniforms.uTime.value = t;
+    if (b.popping){
+      // 막이 순식간에 찢어져 사라짐 — 살짝 움찔 수축 후 소멸 (물보라는 spawnSplash 담당)
+      b.popT += dt;
+      b.mesh.scale.setScalar(b.baseScale*(1 + b.popT*0.25));
+      b.mat.uniforms.uOpacity.value = Math.max(0, 1 - b.popT/0.10);
+      b.mat.uniforms.uAmp.value = 0.045 + b.popT*0.9; // 찢어지는 순간만 잠깐 출렁
+      if (b.popT > 0.10){ scene.remove(b.mesh); bubbles.splice(i,1); }
+      continue;
+    }
+    applyCfgToMat(b.mat); // 슬라이더 변경을 날아다니는 방울에도 실시간 반영
+    b.age += dt; b.life -= dt;
+    // 부력 + 좌우 부유 + 바람
+    b.vel.x += (Math.sin(t*1.3 + b.phase)*0.25 + cfg.windX)*dt;
+    b.vel.y += (-0.05 + cfg.windY)*dt; // 약한 중력 + 바람
+    b.mesh.position.addScaledVector(b.vel, dt);
+    b.mesh.rotation.z += b.spin*dt;
+    // 수명이 다하거나, 1.5초 이상 떠 있으면 무작위로 톡 터짐 (빈도는 슬라이더로)
+    if (b.life < 0 || (b.age > 1.5 && Math.random() < cfg.pop*dt)) popBubble(b);
+  }
+  updateDroplets(dt);
+  hud.count.textContent = bubbles.length;
+}
+
+/* ===================== 제스처 해석 ===================== */
+function dist3(a,b){ const dx=a.x-b.x,dy=a.y-b.y,dz=(a.z||0)-(b.z||0); return Math.hypot(dx,dy,dz); }
+function dist2(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
+
+// 한 손 분석: { pinch, shape, ringCenter:{x,y}, size, wrist }
+function analyzeHand(lm) {
+  const wrist = lm[0], midMcp = lm[9];
+  const handSize = dist2(wrist, midMcp) || 0.0001;
+  const pinch = dist2(lm[4], lm[8]) / handSize < PINCH_THRESH;
+  // 펴진 손가락: 중지/약지/새끼 (손목 기준 tip이 pip보다 멀면 펴짐)
+  const ext = (tip,pip)=> dist2(lm[tip],wrist) > dist2(lm[pip],wrist)*1.05;
+  let extra = 0;
+  if (ext(12,10)) extra++;
+  if (ext(16,14)) extra++;
+  if (ext(20,18)) extra++;
+  // 펴는 손가락 수로 모양 선택 (핀치만=원, +중지=삼각, +약지=사각, +새끼=별)
+  const FINGER_SHAPE = ['circle','triangle','square','star'];
+  const shape = FINGER_SHAPE[Math.min(3, extra)];
+  const ringCenter = { x:(lm[4].x+lm[8].x)/2, y:(lm[4].y+lm[8].y)/2 };
+  return { pinch, shape, ringCenter, size: handSize };
+}
+
+// 양손일 때 더 복잡한 모양 우선
+const SHAPE_RANK = { circle:0, triangle:1, square:2, star:3 };
+let blowTimer = 0;
+const gesture = { forming:false, shape:'circle', pos:new THREE.Vector3(), radius:1, blow:false };
+
+function interpret(hands, faceBlow, dt) {
+  hud.hands.textContent = hands.length;
+  // --- 손: 핀치 중인 손들 추리기 ---
+  const formingHands = [];
+  for (const h of hands){
+    const a = analyzeHand(h);
+    if (a.pinch) formingHands.push(a);
+  }
+  gesture.forming = formingHands.length > 0;
+
+  if (gesture.forming){
+    if (formingHands.length >= 2){
+      // 양손: 두 핀치 중심의 간격 = 크기
+      const A=formingHands[0], B=formingHands[1];
+      const mx=(1-(A.ringCenter.x+B.ringCenter.x)/2), my=(A.ringCenter.y+B.ringCenter.y)/2;
+      const pa=screenToWorld(1-A.ringCenter.x,A.ringCenter.y);
+      const pb=screenToWorld(1-B.ringCenter.x,B.ringCenter.y);
+      gesture.pos.copy(pa).add(pb).multiplyScalar(0.5);
+      gesture.radius = Math.max(0.35, pa.distanceTo(pb)*0.5)*FORM_GROW;
+      gesture.shape = SHAPE_RANK[A.shape] >= SHAPE_RANK[B.shape] ? A.shape : B.shape;
+    } else {
+      const A=formingHands[0];
+      gesture.pos.copy(screenToWorld(1-A.ringCenter.x, A.ringCenter.y));
+      // 손 크기를 월드 반지름으로 환산
+      const w1=screenToWorld(1-A.ringCenter.x, A.ringCenter.y);
+      const w2=screenToWorld(1-A.ringCenter.x, A.ringCenter.y - A.size);
+      gesture.radius = Math.max(0.3, w1.distanceTo(w2)*1.6)*FORM_GROW;
+      gesture.shape = A.shape;
+    }
+  }
+
+  // --- 미리보기 갱신 ---
+  preview.visible = gesture.forming;
+  if (gesture.forming){
+    if (gesture.shape !== previewShape){
+      preview.geometry = getGeometry(gesture.shape);
+      previewShape = gesture.shape;
+    }
+    preview.position.copy(gesture.pos);
+    preview.scale.setScalar(gesture.radius);
+    hud.pinch.textContent = 'O';
+    hud.shape.textContent = SHAPE_NAME[gesture.shape];
+  } else {
+    hud.pinch.textContent = '-';
+    hud.shape.textContent = '-';
+  }
+
+  // --- 불기: 입 오므림 유지 → 발사 ---
+  if (faceBlow) blowTimer += dt*1000; else blowTimer = 0;
+  hud.blow.textContent = faceBlow ? `후~ (${blowTimer|0}ms)` : '-';
+  const blowReady = blowTimer >= BLOW_HOLD_MS;
+  if (blowReady && gesture.forming){
+    spawnBubble(gesture.shape, gesture.pos.clone(), gesture.radius);
+    blowTimer = -400; // 연속 발사 방지 쿨다운
+  }
+}
+
+/* ===================== MediaPipe ===================== */
+let handLM=null, faceLM=null, frame=0, lastBlow=false;
+
+async function initModels() {
+  statusEl.textContent = '모델 불러오는 중…';
+  const fileset = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.12/wasm");
+  handLM = await HandLandmarker.createFromOptions(fileset, {
+    baseOptions:{ modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", delegate:"GPU" },
+    numHands:2, runningMode:"VIDEO",
+  });
+  faceLM = await FaceLandmarker.createFromOptions(fileset, {
+    baseOptions:{ modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", delegate:"GPU" },
+    outputFaceBlendshapes:true, numFaces:1, runningMode:"VIDEO",
+  });
+}
+
+async function initCamera() {
+  statusEl.textContent = '카메라 여는 중…';
+  const stream = await navigator.mediaDevices.getUserMedia({ video:{ width:1280, height:720 }, audio:false });
+  video.srcObject = stream;
+  await video.play();
+}
+
+function detectBlow(result){
+  if (!result || !result.faceBlendshapes || !result.faceBlendshapes.length) return false;
+  let pucker=0, funnel=0;
+  for (const c of result.faceBlendshapes[0].categories){
+    if (c.categoryName==='mouthPucker') pucker=c.score;
+    if (c.categoryName==='mouthFunnel') funnel=c.score;
+  }
+  return Math.max(pucker,funnel) > BLOW_THRESH;
+}
+
+/* ===================== 메인 루프 ===================== */
+const clock = new THREE.Clock();
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+  if (handLM && video.readyState >= 2){
+    const ts = performance.now();
+    const hr = handLM.detectForVideo(video, ts);
+    const hands = hr.landmarks || [];
+    if (faceLM && (frame % FACE_EVERY === 0)){
+      const fr = faceLM.detectForVideo(video, ts+0.5);
+      lastBlow = detectBlow(fr);
+    }
+    frame++;
+    interpret(hands, lastBlow, dt);
+  }
+
+  previewMat.uniforms.uTime.value = t;
+  applyCfgToMat(previewMat);
+  previewMat.uniforms.uAmp.value = cfg.wobble * 0.6; // 미리보기는 살짝 더 잔잔
+  updateBubbles(dt, t);
+  composer.render();
+}
+
+/* ===================== 클릭으로 비눗방울 생성 ===================== */
+const SHAPE_ORDER = ['circle','triangle','square','star'];
+let shapeIdx = 0;
+let dragging = false, dragTimer = 0;
+
+function spawnAtClient(clientX, clientY, cycle=true) {
+  const nx = clientX / innerWidth;
+  const ny = clientY / innerHeight;
+  // 모양 선택이 '순환'이면 클릭마다 바꾸고, 특정 모양이면 그것으로 고정
+  let shape;
+  if (cfg.shape === 'cycle'){ shape = SHAPE_ORDER[shapeIdx % SHAPE_ORDER.length]; if (cycle) shapeIdx++; }
+  else { shape = cfg.shape; }
+  const pos = screenToWorld(nx, ny);
+  const radius = (0.6 + Math.random()*0.5) * cfg.size;
+  spawnBubble(shape, pos, radius);
+  hud.shape.textContent = SHAPE_NAME[shape];
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  dragging = true; dragTimer = 0;
+  spawnAtClient(e.clientX, e.clientY);
+});
+addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  dragTimer += 1;
+  if (dragTimer % 6 === 0) spawnAtClient(e.clientX, e.clientY, false); // 드래그 중엔 모양 고정
+});
+addEventListener('pointerup', () => { dragging = false; });
+
+/* ===================== 시작 ===================== */
+startBtn.addEventListener('click', () => {
+  overlay.style.display = 'none';
+  hud.hands.textContent = '클릭 모드';
+  loop();
+});
+</script>
+</body>
+</html>
